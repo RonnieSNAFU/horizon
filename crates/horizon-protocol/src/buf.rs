@@ -1154,25 +1154,26 @@ mod tests {
 
     #[test]
     fn nbt_past_the_quota_names_its_packet_and_path() {
-        use crate::packets::play::{Clientbound, SystemChat};
-        // Written as vanilla writes it; the reader refuses it, saying where.
+        use crate::packets::play::{Clientbound, TagQuery};
+        // Written as vanilla writes it; the bounded reader refuses it, saying
+        // where. (A packet on the trusted codec would accept past the quota.)
         let content = Tag::compound([(
             "extra",
             Tag::List(vec![Tag::compound([(
                 "big",
-                Tag::ByteArray(vec![0; NBT_QUOTA]),
+                Tag::ByteArray(vec![0; NBT_QUOTA + 1024]),
             )])]),
         )]);
-        let packet = Clientbound::SystemChat(SystemChat {
-            content,
-            overlay: false,
+        let packet = Clientbound::TagQuery(TagQuery {
+            transaction: 7,
+            tag: content,
         });
         let body = packet.encode();
         let mut r = Reader::new(&body);
         let id = r.varint().unwrap();
         let error = Clientbound::decode(id, r.rest()).unwrap_err().to_string();
         assert!(
-            error.starts_with("Failed to decode packet 'play/clientbound/SystemChat': NBT: "),
+            error.starts_with("Failed to decode packet 'play/clientbound/TagQuery': NBT: "),
             "{error}"
         );
         assert!(error.ends_with("(reading extra[0].big)"), "{error}");
