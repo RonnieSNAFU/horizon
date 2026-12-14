@@ -1,6 +1,7 @@
 //! Server text displays: metadata, interpolation, billboard transforms and world text.
 use super::Game;
 use horizon_assets::item_model::DisplayContext;
+use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{
     gfx::TEXT_POLYGON_OFFSET_OVERLAY,
     items::ItemStack,
@@ -347,9 +348,12 @@ impl Game<'_> {
                         .strip_prefix("minecraft:")
                         .is_some_and(has_special_model)
                     {
-                        let packed =
-                            ((((light & 0xFF) / 16) << 4) | (((light >> 8) & 0xFF) / 16)) as u8;
-                        self.special_block_model(state, matrix, packed, out);
+                        self.special_block_model(
+                            state,
+                            matrix,
+                            super::minecarts::special_light(light),
+                            out,
+                        );
                     }
                     if seen.camera {
                         self.lit_entity(start..out.len());
@@ -372,7 +376,10 @@ impl Game<'_> {
                     // updateForNonLiving: seeded by the entity id.
                     let state = self.resolve_item(stack, context, None, *id);
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
+                    let item_start = out.len();
+                    self.mark_material(item_start, &stack.item, EntityKind::Item);
                     self.submit_item_world(&state, pose, light, out);
+                    self.lit_item(item_start..out.len(), self.posed_vertices());
                 }
                 // The outline color comes from the latest metadata, outside the interpolated pose.
                 if seen.camera
@@ -470,7 +477,7 @@ impl Game<'_> {
 
 /// Whether vanilla's built-in block models give this block a special model,
 /// drawn by its block-entity renderer.
-fn has_special_model(block: &str) -> bool {
+pub(super) fn has_special_model(block: &str) -> bool {
     matches!(
         block,
         "bell"
