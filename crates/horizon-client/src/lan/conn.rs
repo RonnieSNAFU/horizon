@@ -3130,6 +3130,9 @@ fn play(
     // ServerConnectionListener.startMemoryChannel: configureInMemoryPipeline adds no
     // ReadTimeoutHandler (only the TCP listener's channels have one), so a memory connection
     // (the integrated server's own player) never times out on a quiet or busy client.
+    // Its outbox is already uncapped for the same reason (`reserve_body`, `Outbox::new`'s
+    // `capped`): retention is the output queued while the client is stalled, and dropping
+    // it would corrupt the ordered stream while closing it would undo this exemption.
     let timeout = if c.is_memory() {
         Duration::MAX
     } else {
