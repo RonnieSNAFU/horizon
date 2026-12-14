@@ -20,7 +20,7 @@ pub fn path_at(bytes: &[u8], offset: usize) -> String {
     if let Some(&id) = bytes.first()
         && offset >= 1
     {
-        let _ = walk.payload(id, 0);
+        let _ = walk.payload(id, 0, false);
     }
     render(&walk.path)
 }
@@ -91,7 +91,10 @@ impl Walk<'_> {
         self.skip(len)?;
         Ok(String::from_utf8_lossy(&self.bytes[start..start + len]).into_owned())
     }
-    fn payload(&mut self, id: u8, depth: usize) -> Found {
+    /// `as_list_element`: this payload is a mixed-list element, whose synthetic
+    /// `""`-keyed wrapper compound the reader strips (`list_payload`), so that
+    /// wrapper contributes no path step.
+    fn payload(&mut self, id: u8, depth: usize, as_list_element: bool) -> Found {
         if depth > MAX_DEPTH {
             return Err(());
         }
@@ -111,9 +114,15 @@ impl Walk<'_> {
                 self.skip(1)?;
                 let element = self.bytes[at];
                 let n = self.int()?;
+                // The readers refuse a non-empty list of End ("invalid list element
+                // type"); End payloads consume no bytes, so looping would spin
+                // `n` times on a handful of crafted bytes. Stop here, as they do.
+                if element == 0 && n > 0 {
+                    return Err(());
+                }
                 for i in 0..n {
                     self.path.push(Step::Index(i));
-                    self.payload(element, depth + 1)?;
+                    self.payload(element, depth + 1, element == 10)?;
                     self.path.pop();
                 }
                 Ok(())
@@ -126,9 +135,15 @@ impl Walk<'_> {
                     return Ok(());
                 }
                 let key = self.string()?;
-                self.path.push(Step::Key(key));
-                self.payload(element, depth + 1)?;
-                self.path.pop();
+                // A mixed-list element's synthetic wrapper has the empty key the
+                // reader strips, so it is not part of the logical tag's path.
+                if as_list_element && key.is_empty() {
+                    self.payload(element, depth + 1, false)?;
+                } else {
+                    self.path.push(Step::Key(key));
+                    self.payload(element, depth + 1, false)?;
+                    self.path.pop();
+                }
             },
             11 => {
                 let n = self.int()?;
@@ -167,8 +182,9 @@ pub fn largest_parts(tag: &Tag, n: usize) -> Vec<(String, usize)> {
     parts
 }
 
-/// The payload size of `tag`; pushes `tag` itself to `parts` (unless it is the root) when no
-/// child takes 90% of it, and below a depth worth reporting only the size is computed.
+/// The payload size of `tag`; pushes `tag` itself to `parts` (unless it is a container root,
+/// whose parts are its children) when no child takes 90% of it, and below a depth worth
+/// reporting only the size is computed.
 fn sized(tag: &Tag, path: &mut Vec<Step>, parts: &mut Vec<(String, usize)>, depth: usize) -> usize {
     let report = depth <= 64;
     let mut largest_child = 0;
@@ -205,7 +221,9 @@ fn sized(tag: &Tag, path: &mut Vec<Step>, parts: &mut Vec<(String, usize)>, dept
             total
         }
     };
-    if report && depth > 0 && largest_child * 10 < size * 9 {
+    // A root scalar has no children to name, so it is its own largest part.
+    let root_scalar = depth == 0 && !matches!(tag, Tag::List(_) | Tag::Compound(_));
+    if report && (depth > 0 || root_scalar) && largest_child * 10 < size * 9 {
         parts.push((render(path), size));
         // Keep the list small on huge trees: only the largest few can be reported.
         if parts.len() > 4096 {
@@ -253,5 +271,36 @@ mod tests {
         let parts = largest_parts(&big(), 5);
         assert_eq!(parts[0], ("recipes[1].data".to_owned(), 5004));
         assert!(parts.iter().all(|(path, _)| path != "recipes"), "{parts:?}");
+        // A root scalar is itself the largest part, not an empty report.
+        assert_eq!(
+            largest_parts(&Tag::ByteArray(vec![0; 5000]), 5),
+            [("<root>".to_owned(), 5004)]
+        );
+    }
+
+    #[test]
+    fn path_at_stops_on_a_non_empty_end_element_list() {
+        // The reader refuses this header at once; the walker must too, instead of
+        // looping `i32::MAX` times over zero-byte End payloads. (This test hangs
+        // if the bail before the loop goes.)
+        let crafted = [9, 0, 0x7f, 0xff, 0xff, 0xff];
+        assert_eq!(path_at(&crafted, 6), "<root>");
+        // A valid empty End list still walks whole.
+        assert_eq!(path_at(&[9, 0, 0, 0, 0, 0], 6), "<root>");
+    }
+
+    #[test]
+    fn path_at_skips_a_mixed_list_synthetic_wrapper() {
+        // A heterogeneous list writes every element in a synthetic compound under
+        // the empty key, which the reader strips: the logical path has no `""`.
+        let mixed = Tag::compound([(
+            "items",
+            Tag::List(vec![
+                Tag::Int(1),
+                Tag::compound([("big", Tag::ByteArray(vec![0; 5000]))]),
+            ]),
+        )]);
+        let bytes = write_network(&mixed, Limits::default()).unwrap();
+        assert_eq!(path_at(&bytes, bytes.len() - 2500), "items[1].big");
     }
 }

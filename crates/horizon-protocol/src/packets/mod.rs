@@ -98,9 +98,7 @@ macro_rules! packet_enum {
                     $(Self::$variant(p) => <$crate::packet_codec!($ty $(, $codec)?) as $crate::buf::Codec<$ty>>::write(p, &mut w),)*
                     Self::Unknown(_, payload) => w.bytes(payload),
                 }
-                if w.data.len() > $crate::buf::NBT_REPORT_BYTES {
-                    $crate::buf::report_large_nbt(stringify!($ids), self.name(), w.data.len());
-                }
+                $crate::buf::report_large_nbt(stringify!($ids), self.name(), w.data.len(), &w.large_nbt);
                 w.data
             }
         }
