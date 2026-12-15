@@ -1698,9 +1698,10 @@ impl Content {
             self.menu_types.push(MenuType { id: menu, ..file });
         }
         // After every menu, so a block may name one declared in a later file.
+        let menu_ids: BTreeSet<&str> = self.menu_types.iter().map(|m| m.id.as_str()).collect();
         for block in &self.blocks {
             if let Some(menu) = &block.menu
-                && !self.menu_types.iter().any(|m| &m.id == menu)
+                && !menu_ids.contains(menu.as_str())
             {
                 return Err(format!(
                     "{}: menu {menu:?} is not one of this mod's menu/ declarations",
@@ -2066,6 +2067,11 @@ fn check_growing_plant_pairs(blocks: &[&Block], namespaces: &[String]) -> Result
 /// A wall form is owned by exactly one block item in the same mod. A wall form
 /// cannot itself be a primary form, so chains and cycles are invalid.
 fn check_wall_pairs(blocks: &[&Block]) -> Result<(), String> {
+    // First block of each id, as `iter().find` would return it.
+    let mut by_id: BTreeMap<&str, &Block> = BTreeMap::new();
+    for block in blocks {
+        by_id.entry(block.id.as_str()).or_insert(*block);
+    }
     let mut paired = BTreeMap::new();
     for primary in blocks {
         let Some(wall) = &primary.wall_block else {
@@ -2075,7 +2081,7 @@ fn check_wall_pairs(blocks: &[&Block]) -> Result<(), String> {
         if id == wall {
             return Err(format!("{id}: wall_block must be a distinct block"));
         }
-        let Some(block) = blocks.iter().find(|b| b.id == *wall) else {
+        let Some(block) = by_id.get(wall.as_str()).copied() else {
             return Err(format!(
                 "{id}: wall_block {wall} is not one of this mod's blocks"
             ));
